@@ -20,8 +20,13 @@ export async function handleResolve(request: Request, env: Env): Promise<Respons
     .prepare(
       `SELECT r.hostname, r.ip_version, r.ip_address, r.expires_at
          FROM host_records r
-         JOIN hostname_whitelist w ON w.hostname = r.hostname AND w.enabled = 1
-        WHERE r.hostname = ? AND r.ip_version = ? AND r.expires_at > ?`,
+        WHERE r.hostname = ? AND r.ip_version = ? AND r.expires_at > ?
+          AND EXISTS (
+            SELECT 1
+              FROM hostname_whitelist w
+             WHERE w.enabled = 1
+               AND r.hostname GLOB RTRIM(LOWER(w.hostname), '.')
+          )`,
     )
     .bind(hostname, version, now)
     .first<HostRecordRow>();

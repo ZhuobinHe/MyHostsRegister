@@ -8,6 +8,7 @@ for (const tab of tabs) {
   tab.addEventListener("click", () => {
     tabs.forEach((item) => item.classList.toggle("active", item === tab));
     panels.forEach((panel) => panel.classList.toggle("active", panel.id === `${tab.dataset.panel}-panel`));
+    refreshPreview(document.querySelector(".panel.active form[data-operation]"));
   });
 }
 
@@ -15,7 +16,10 @@ function requestFor(form) {
   const operation = form.dataset.operation;
   const values = new FormData(form);
   const url = new URL(`/${operation}`, location.origin);
-  for (const [key, value] of values) url.searchParams.set(key, String(value));
+  for (const [key, value] of values) {
+    const trimmed = String(value).trim();
+    if (trimmed !== "") url.searchParams.set(key, trimmed);
+  }
   return { method: operation === "register" ? "POST" : "GET", url };
 }
 
@@ -24,11 +28,13 @@ function curlCommand(method, url) {
   return `curl -u USERNAME${methodArg} '${url}'`;
 }
 
+function refreshPreview(form) {
+  const { method, url } = requestFor(form);
+  requestPreview.textContent = `${method} ${url.pathname}${url.search}\n${curlCommand(method, url)}`;
+}
+
 for (const form of document.querySelectorAll("form[data-operation]")) {
-  const refresh = () => {
-    const { method, url } = requestFor(form);
-    requestPreview.textContent = `${method} ${url.pathname}${url.search}\n${curlCommand(method, url)}`;
-  };
+  const refresh = () => refreshPreview(form);
   form.addEventListener("input", refresh);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -58,8 +64,9 @@ for (const form of document.querySelectorAll("form[data-operation]")) {
       document.body.classList.remove("loading");
     }
   });
-  refresh();
 }
+
+refreshPreview(document.querySelector(".panel.active form[data-operation]"));
 
 async function copyFrom(selector) {
   const text = document.querySelector(selector).textContent || "";

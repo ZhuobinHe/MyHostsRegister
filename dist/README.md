@@ -1,1 +1,1 @@
-This folder contains the built output assets for the worker "host-ip-registry" generated at 2026-10-21T09:46:35.570Z.
+This folder contains the built output assets for the worker "host-ip-registry" generated at 2026-12-19T10:33:13.971Z.

@@ -8,14 +8,19 @@
 
 所有请求（包括页面和静态资源）都需要 HTTP Basic Auth。
 
+页面和静态资源的 `401` 认证响应使用 HTML，避免浏览器在首次登录时启用 JSON 查看器、将登录后的控制台误当作 JSON。API 的认证错误继续按接口约定返回 JSON 或空 TXT。
+
 | Method | Path | 说明 |
 |---|---|---|
 | `GET` | `/` | Web 操作控制台 |
-| `POST` | `/register?hostname=home-nas` | 用 `CF-Connecting-IP` 注册来源地址 |
+| `GET` | `/ip` | 直接以纯文本返回当前请求的来源 IP |
+| `POST` | `/register?hostname=home-nas` | 用 `CF-Connecting-IP` 注册来源地址，或通过可选参数 `&ip=...` 手工指定 IP |
 | `GET` | `/resolve?hostname=home-nas&type=v4&output=txt` | 查询单条记录 |
-| `GET` | `/records?type=all&output=txt` | 查询全部有效记录 |
+| `GET` | `/records?type=all&output=txt` | 查询全部有效记录（含未过期的历史 IP，带 `.old` 后缀） |
 
 `resolve` 的 `type` 必须是 `v4` 或 `v6`。`records` 的 `type` 默认为 `all`。两个查询接口的 `output` 默认为 `txt`，也可设为 `json`。
+
+`/ip` 从 Cloudflare 提供的 `CF-Connecting-IP` 读取来源地址，支持 IPv4/IPv6，响应类型为 `text/plain; charset=utf-8`，正文仅包含 IP（无 JSON 包装和换行），并禁止缓存。该接口同样需要 Basic Auth，不受注册和记录查询开关影响，也不会写入主机记录。来源 IP 缺失或无效时返回 `400` 和空正文；其他错误也返回空正文。
 
 ## 前置条件
 
@@ -89,7 +94,7 @@ npx wrangler d1 create host-ip-registry
 npx wrangler d1 migrations apply host-ip-registry --remote
 ```
 
-Migration 会创建 `system_config`、`auth_users`、`hostname_whitelist`、`user_host_permissions` 和 `host_records` 五张表，并写入默认系统配置。
+Migration 会创建 `system_config`、`auth_users`、`hostname_whitelist`、`user_host_permissions`、`host_records` 和 `host_record_history` 六张表，并写入默认系统配置。
 
 ### 3. 初始化用户和主机权限
 
@@ -135,6 +140,9 @@ npm run deploy:dist
 ## 调用示例
 
 ```bash
+# 获取当前请求的来源 IP
+curl -u admin:your-password 'https://registry.example.com/ip'
+
 # 注册当前连接对应的 IP
 curl -u admin:your-password -X POST \
   'https://registry.example.com/register?hostname=home-nas'
@@ -162,6 +170,8 @@ curl -u admin:your-password \
 | `registration_enabled` | `true` | 是否允许注册 |
 | `query_enabled` | `true` | 是否允许查询 |
 | `max_records_per_response` | `1000` | `/records` 最大返回条数 |
+| `cloudflare_api_token` | `''` | 可选：Cloudflare DNS 同步使用的全局 API Token（需目标 Zone 的 `DNS:Edit` 权限） |
+| `cloudflare_zone_id` | `''` | 可选：Cloudflare DNS 同步使用的全局 Zone ID |
 
 示例：
 
@@ -174,7 +184,39 @@ UPDATE system_config SET value = 'false' WHERE key = 'registration_enabled';
 
 ```sql
 DELETE FROM host_records WHERE expires_at <= unixepoch();
+DELETE FROM host_record_history WHERE expires_at <= unixepoch();
 ```
+
+### Cloudflare DNS 同步
+
+可为 `hostname_whitelist` 中的指定规则（精确域名或 `*` 通配符）开启 Cloudflare DNS 同步。注册 IP（`POST /register`）时会同时将对应 IPv4（`A`）或 IPv6（`AAAA`）记录同步到 Cloudflare（始终保持 DNS only，`proxied: false`）。
+
+启用步骤：
+
+1. 先应用最新 D1 Migration（包含 `migrations/0004_cloudflare_sync.sql`）。
+2. 在 `system_config` 配置全局 `cloudflare_api_token` 和 `cloudflare_zone_id`（Token 仅需目标 Zone 的 `DNS:Edit` 权限；请妥善保管并严格限制 D1 访问权限）。
+3. 在 `hostname_whitelist` 开启 `sync_cloudflare = 1`，并按需设置 `cloudflare_ttl`（`1` 表示 `Auto`，其他正整数表示秒数）。
+
+```sql
+UPDATE system_config SET value = '<your-cf-api-token>' WHERE key = 'cloudflare_api_token';
+UPDATE system_config SET value = '<your-cf-zone-id>' WHERE key = 'cloudflare_zone_id';
+
+UPDATE hostname_whitelist
+   SET sync_cloudflare = 1,
+       cloudflare_ttl = 120
+ WHERE hostname = 'home.example.com';
+```
+
+同步行为：
+
+- **DoH 预解析**：先通过 `https://cloudflare-dns.com/dns-query` 查询当前域名的 `A`/`AAAA`；仅当恰好返回 1 条且规范化后与目标 IP 一致时跳过 Cloudflare API 调用。
+- **单条去重**：同一 `hostname` 的 `A` 和 `AAAA` 可同时存在，但每种类型在 Cloudflare 仅保留最新一条，多余同类型记录会被删除；若现有单条记录已匹配目标 IP、`proxied: false` 且 TTL 一致则跳过写入。
+- **本地注册优先**：本地 D1 写入始终优先；即使 Cloudflare 同步失败（如未配置 Token/Zone ID、网络错误或 API 报错），`/register` 仍返回 HTTP `200`，并在响应 JSON 中附带 `cloudflare_sync` 字段：
+  - `status`: `"synced"` | `"skipped"` | `"failed"`
+  - `action`（可选）: `"created"` | `"updated"` | `"noop"`
+  - `deleted`（可选）: 清理的重复记录条数
+  - `reason`（可选）: 跳过或失败原因（不包含 API Token）
+- 未开启同步（`sync_cloudflare = 0`）的域名不会发起外部请求，响应 JSON 也不包含 `cloudflare_sync` 字段。
 
 ## 测试与检查
 
@@ -194,9 +236,12 @@ npx wrangler deploy --dry-run
 
 ## 实现说明
 
-- 只依赖 Cloudflare Workers、D1 和 Workers Static Assets，不使用 KV、R2、Durable Objects 或外部服务。
+- 基础注册与查询只依赖 Cloudflare Workers、D1 和 Workers Static Assets，不使用 KV、R2 或 Durable Objects；仅在 `hostname_whitelist.sync_cloudflare = 1` 时按需调用 DoH 与 Cloudflare DNS API。
 - API SQL 全部使用参数绑定。
 - 动态响应和认证页面均设置 `Cache-Control: no-store`。
 - 查询会过滤已过期记录以及已禁用/删除白名单对应的记录。
+- `POST /register` 会在 `host_record_history` 中按 `(hostname, ip_version)` 维度保留最近 10 条去重后的 IP 记录（重复 IP 会刷新 `updated_at` 和 `expires_at`）。`GET /records` 会将仍在有效期内且非当前生效 IP 的历史记录一并输出，并将 hostname 加上 `.old` 后缀（`/resolve` 仍只返回当前生效 IP）；`.old` 记录与当前记录共享 `max_records_per_response` 上限。
+- `hostname_whitelist.hostname` 支持 `*` 域名通配（例如 `*.example.com`），多条规则同时匹配时优先使用更具体的规则。
+- `user_host_permissions.hostname` 支持配置为 `*`，用于授权指定用户上报所有已启用的 `hostname_whitelist` 主机名（仍受白名单启用状态与 IPv4/IPv6 限制）。
 - `max_records_per_response` 在代码中另有 `10000` 的安全上限，避免误配置产生无界响应。
 - TXT 查询错误只返回状态码和空 Body，防止脚本把错误文字误认为 IP。

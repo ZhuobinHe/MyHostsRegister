@@ -18,13 +18,15 @@
         <button class="tab active" data-panel="register" type="button">主机注册</button>
         <button class="tab" data-panel="resolve" type="button">IP 查询</button>
         <button class="tab" data-panel="records" type="button">全部记录</button>
+        <button class="tab" data-panel="ip" type="button">获取当前 IP</button>
       </nav>
 
       <section class="card panel active" id="register-panel">
         <h2>主机注册</h2>
         <form data-operation="register">
           <label>Hostname<input name="hostname" required maxlength="253" placeholder="home-nas"></label>
-          <button type="submit">注册当前来源 IP</button>
+          <label>IP 地址（可选）<input name="ip" maxlength="45" placeholder="留空则使用当前来源 IP"></label>
+          <button type="submit">注册 IP</button>
         </form>
       </section>
 
@@ -44,6 +46,14 @@
           <label>IP 类型<select name="type"><option value="all">All</option><option value="v4">IPv4</option><option value="v6">IPv6</option></select></label>
           <label>输出格式<select name="output"><option value="txt">TXT</option><option value="json">JSON</option></select></label>
           <button type="submit">查询记录</button>
+        </form>
+      </section>
+
+      <section class="card panel" id="ip-panel">
+        <h2>获取当前 IP</h2>
+        <p>以纯文本返回本次请求的来源 IPv4 / IPv6 地址，无需填写参数。</p>
+        <form data-operation="ip">
+          <button type="submit">获取当前 IP</button>
         </form>
       </section>
 

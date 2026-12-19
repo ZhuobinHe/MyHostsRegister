@@ -1,6 +1,7 @@
 import type { IpType } from "./types";
 
 const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const WILDCARD_LABEL = /^[a-z0-9*](?:[a-z0-9*-]{0,61}[a-z0-9*])?$/;
 
 export function normalizeHostname(value: string | null): string | null {
   if (value === null) return null;
@@ -9,6 +10,56 @@ export function normalizeHostname(value: string | null): string | null {
   const labels = hostname.split(".");
   if (labels.some((label) => !HOST_LABEL.test(label))) return null;
   return hostname;
+}
+
+/** Normalize and validate a whitelist entry (exact hostname or `*` wildcard pattern). */
+export function normalizeWhitelistPattern(value: string | null): string | null {
+  if (value === null) return null;
+  const pattern = value.trim().toLowerCase().replace(/\.$/, "");
+  if (pattern.length < 1 || pattern.length > 253) return null;
+  const labels = pattern.split(".");
+  if (labels.some((label) => !WILDCARD_LABEL.test(label))) return null;
+  return pattern;
+}
+
+/** Check whether a normalized hostname matches a whitelist pattern. */
+export function matchesWhitelistPattern(hostname: string, pattern: string): boolean {
+  const normalizedPattern = normalizeWhitelistPattern(pattern);
+  if (!normalizedPattern) return false;
+  if (!normalizedPattern.includes("*")) return hostname === normalizedPattern;
+  const regexSource = normalizedPattern
+    .split("*")
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join(".*");
+  return new RegExp(`^${regexSource}$`).test(hostname);
+}
+
+function compareWhitelistSpecificity(aPattern: string, bPattern: string): number {
+  const aHasWildcard = aPattern.includes("*");
+  const bHasWildcard = bPattern.includes("*");
+  if (aHasWildcard !== bHasWildcard) return aHasWildcard ? 1 : -1;
+
+  const aLiteralLength = aPattern.replace(/\*/g, "").length;
+  const bLiteralLength = bPattern.replace(/\*/g, "").length;
+  if (aLiteralLength !== bLiteralLength) return bLiteralLength - aLiteralLength;
+
+  const aWildcardCount = aPattern.length - aLiteralLength;
+  const bWildcardCount = bPattern.length - bLiteralLength;
+  if (aWildcardCount !== bWildcardCount) return aWildcardCount - bWildcardCount;
+
+  if (aPattern.length !== bPattern.length) return bPattern.length - aPattern.length;
+  return aPattern.localeCompare(bPattern);
+}
+
+/** Select the most specific matching whitelist row for a normalized hostname. */
+export function selectBestWhitelistMatch<T extends { hostname: string }>(hostname: string, rows: T[]): T | null {
+  const matched = rows
+    .map((row) => ({ row, pattern: normalizeWhitelistPattern(row.hostname) }))
+    .filter((entry): entry is { row: T; pattern: string } => {
+      return entry.pattern !== null && matchesWhitelistPattern(hostname, entry.pattern);
+    })
+    .sort((a, b) => compareWhitelistSpecificity(a.pattern, b.pattern));
+  return matched[0]?.row ?? null;
 }
 
 export function parseIpType(value: string | null, allowAll = false): IpType | "all" | null {

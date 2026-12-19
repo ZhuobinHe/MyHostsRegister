@@ -1,4 +1,5 @@
 import { authenticate } from "./auth";
+import { handleIp } from "./handlers/ip";
 import { handleRecords } from "./handlers/records";
 import { handleRegister } from "./handlers/register";
 import { handleResolve } from "./handlers/resolve";
@@ -6,13 +7,15 @@ import { apiError } from "./response";
 import type { Env } from "./types";
 
 const ROUTES: Record<string, string> = {
+  "/ip": "GET",
   "/register": "POST",
   "/resolve": "GET",
   "/records": "GET",
 };
 
 function isTxtQuery(url: URL): boolean {
-  return (url.pathname === "/resolve" || url.pathname === "/records") && url.searchParams.get("output") !== "json";
+  return url.pathname === "/ip" ||
+    ((url.pathname === "/resolve" || url.pathname === "/records") && url.searchParams.get("output") !== "json");
 }
 
 export default {
@@ -22,9 +25,21 @@ export default {
     try {
       const user = await authenticate(request, env.DB);
       if (!user) {
-        return apiError(401, "unauthorized", "Authentication required", txtError, {
+        const headers = {
           "WWW-Authenticate": 'Basic realm="Host IP Registry", charset="UTF-8"',
-        });
+        };
+        // Keep browser JSON viewers out of the console's Basic Auth handshake.
+        if (!Object.hasOwn(ROUTES, url.pathname)) {
+          return new Response("<!doctype html><title>Authentication required</title><p>Authentication required</p>", {
+            status: 401,
+            headers: {
+              ...headers,
+              "Content-Type": "text/html; charset=utf-8",
+              "Cache-Control": "no-store",
+            },
+          });
+        }
+        return apiError(401, "unauthorized", "Authentication required", txtError, headers);
       }
 
       const expectedMethod = ROUTES[url.pathname];
@@ -33,6 +48,7 @@ export default {
           Allow: expectedMethod,
         });
       }
+      if (url.pathname === "/ip") return handleIp(request);
       if (url.pathname === "/register") return handleRegister(request, env, user);
       if (url.pathname === "/resolve") return handleResolve(request, env);
       if (url.pathname === "/records") return handleRecords(request, env);

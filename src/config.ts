@@ -3,6 +3,8 @@ export interface AppConfig {
   registrationEnabled: boolean;
   queryEnabled: boolean;
   maxRecordsPerResponse: number;
+  cloudflareApiToken: string;
+  cloudflareZoneId: string;
 }
 
 const REQUIRED_KEYS = [
@@ -11,6 +13,8 @@ const REQUIRED_KEYS = [
   "query_enabled",
   "max_records_per_response",
 ] as const;
+
+const OPTIONAL_KEYS = ["cloudflare_api_token", "cloudflare_zone_id"] as const;
 
 function parsePositiveInteger(value: string | undefined, key: string): number {
   if (!value || !/^\d+$/.test(value)) throw new Error(`Invalid configuration: ${key}`);
@@ -26,10 +30,11 @@ function parseBoolean(value: string | undefined, key: string): boolean {
 }
 
 export async function readConfig(db: D1Database): Promise<AppConfig> {
-  const placeholders = REQUIRED_KEYS.map(() => "?").join(",");
+  const keys = [...REQUIRED_KEYS, ...OPTIONAL_KEYS];
+  const placeholders = keys.map(() => "?").join(",");
   const result = await db
     .prepare(`SELECT key, value FROM system_config WHERE key IN (${placeholders})`)
-    .bind(...REQUIRED_KEYS)
+    .bind(...keys)
     .all<{ key: string; value: string }>();
   const values = Object.fromEntries(result.results.map((row) => [row.key, row.value]));
   return {
@@ -40,5 +45,7 @@ export async function readConfig(db: D1Database): Promise<AppConfig> {
       parsePositiveInteger(values.max_records_per_response, "max_records_per_response"),
       10_000,
     ),
+    cloudflareApiToken: (values.cloudflare_api_token ?? "").trim(),
+    cloudflareZoneId: (values.cloudflare_zone_id ?? "").trim(),
   };
 }

@@ -14,18 +14,45 @@ export async function handleRecords(request: Request, env: Env): Promise<Respons
   const config = await readConfig(env.DB);
   if (!config.queryEnabled) return apiError(403, "query_disabled", "Host queries are disabled", txtError);
   const now = Math.floor(Date.now() / 1000);
-  const versionClause = type === "all" ? "" : "AND r.ip_version = ?";
+  const currentVersionClause = type === "all" ? "" : "AND r.ip_version = ?";
+  const historyVersionClause = type === "all" ? "" : "AND h.ip_version = ?";
   const statement = env.DB.prepare(
-    `SELECT r.hostname, r.ip_version, r.ip_address, r.expires_at
-       FROM host_records r
-       JOIN hostname_whitelist w ON w.hostname = r.hostname AND w.enabled = 1
-      WHERE r.expires_at > ? ${versionClause}
-      ORDER BY r.hostname ASC, r.ip_version ASC
+    `SELECT hostname, ip_version, ip_address, expires_at
+       FROM (
+         SELECT r.hostname AS hostname, r.ip_version, r.ip_address, r.expires_at
+           FROM host_records r
+          WHERE r.expires_at > ? ${currentVersionClause}
+            AND EXISTS (
+              SELECT 1
+                FROM hostname_whitelist w
+               WHERE w.enabled = 1
+                 AND r.hostname GLOB RTRIM(LOWER(w.hostname), '.')
+            )
+         UNION ALL
+         SELECT h.hostname || '.old' AS hostname, h.ip_version, h.ip_address, h.expires_at
+           FROM host_record_history h
+          WHERE h.expires_at > ? ${historyVersionClause}
+            AND EXISTS (
+              SELECT 1
+                FROM hostname_whitelist w
+               WHERE w.enabled = 1
+                 AND h.hostname GLOB RTRIM(LOWER(w.hostname), '.')
+            )
+            AND NOT EXISTS (
+              SELECT 1
+                FROM host_records c
+               WHERE c.hostname = h.hostname
+                 AND c.ip_version = h.ip_version
+                 AND c.ip_address = h.ip_address
+            )
+       )
+      ORDER BY hostname ASC, ip_version ASC, ip_address ASC
       LIMIT ?`,
   );
+  const version = type === "v4" ? 4 : 6;
   const bindings = type === "all"
-    ? [now, config.maxRecordsPerResponse]
-    : [now, type === "v4" ? 4 : 6, config.maxRecordsPerResponse];
+    ? [now, now, config.maxRecordsPerResponse]
+    : [now, version, now, version, config.maxRecordsPerResponse];
   const result = await statement.bind(...bindings).all<HostRecordRow>();
 
   if (output === "txt") {
